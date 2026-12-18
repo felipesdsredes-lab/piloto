@@ -1,0 +1,13 @@
+name: Gatilho do portão
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    branches: [main]
+  pull_request_review:
+    types: [submitted, dismissed]
+permissions: {}
+jobs:
+  gatilho:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "avaliação pedida"

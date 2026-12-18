@@ -1,0 +1,4 @@
+# Caminhos sensíveis: exigem o time dono, nunca só a IA
+/.github/ @felipesdsredes-lab/donos
+/scripts/ @felipesdsredes-lab/donos
+/package.json @felipesdsredes-lab/donos

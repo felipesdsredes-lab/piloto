@@ -1,0 +1,11 @@
+name: esteira-main
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  esteira:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "esteira disparada no ${{ github.sha }}"
