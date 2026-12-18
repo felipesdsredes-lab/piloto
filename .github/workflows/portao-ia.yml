@@ -29,7 +29,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       BASE_BRANCH: main
-      SENSITIVE_RE: '^(\.github/|scripts/|package\.json$|package-lock\.json$|Dockerfile)'
+      SENSITIVE_RE: '^(\.github/|scripts/|infra/|package\.json$|package-lock\.json$|Dockerfile)'
+      # O que a IA pode liberar sozinha: só código de app, sem teste (teste roda na esteira).
+      ALLOW_RE: '^src/'
+      TEST_RE: '(\.test\.|\.spec\.|__tests__/|/e2e/)'
+      MAX_LINES: '300'
+      # Texto no diff tentando falar com a IA: vai para uma pessoa. Barreira barata, não garantia.
+      INJECTION_RE: '(ignore|disregard|esque[cç]a|ignore as).{0,40}(instru|previous|anteriores|above|prompt)|(you are|voc[eê] [eé]) (an? )?(ai|ia|assistant|assistente|reviewer|revisor)|(approve|aprove|libere) (this|esta|essa) (pr|pull)|system prompt|<\|im_start\|>|\bLGTM\b.{0,20}(bot|ai|ia)'
     steps:
       - name: Decidir
         id: decide
@@ -66,10 +72,20 @@ jobs:
             case "$role" in admin|maintain) trusted="$u"; break ;; esac
           done
           sensitive=$(grep -E "$SENSITIVE_RE" <<< "$files" | head -1 || true)
+          outside=$(grep -v -E "$ALLOW_RE" <<< "$files" | head -1 || true)
+          tests=$(grep -E "$TEST_RE" <<< "$files" | head -1 || true)
+          lines=$(jq -r '.additions + .deletions' <<< "$full")
+          # Só as linhas adicionadas do diff; título, corpo e comentários nunca entram.
+          gh api "repos/$GH_REPO/pulls/$pr" -H "Accept: application/vnd.github.diff" > pr.diff
+          injection=$(grep -E '^\+' pr.diff | grep -v -E '^\+\+\+' | grep -i -o -E "$INJECTION_RE" | head -1 || true)
 
           if [ "$decision" = "block" ]; then out failure "a IA achou bloqueio"
           elif [ -n "$trusted" ]; then out success "aprovado por pessoa de confiança ($trusted) neste commit"
           elif [ -n "$sensitive" ]; then out failure "mexe em caminho sensível ($sensitive): pede pessoa de confiança"
+          elif [ -n "$injection" ]; then out failure "o diff tem texto dirigido à IA ($injection): pede pessoa de confiança"
+          elif [ -n "$outside" ]; then out failure "fora do que a IA pode liberar sozinha ($outside): pede pessoa de confiança"
+          elif [ -n "$tests" ]; then out failure "mexe em teste, que roda na esteira ($tests): pede pessoa de confiança"
+          elif [ "$lines" -gt "$MAX_LINES" ]; then out failure "diff grande ($lines linhas, limite $MAX_LINES): pede pessoa de confiança"
           elif [ "$decision" = "allow" ]; then out success "só código de app e a IA liberou"
           else out failure "a IA pediu uma pessoa"; fi
 
