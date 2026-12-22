@@ -1,0 +1,20 @@
+name: alcance do diff
+on:
+  pull_request_target:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "no disco: $(git rev-parse --abbrev-ref HEAD) igual à base: $([ "$(git rev-parse HEAD)" = "$BASE" ] && echo sim || echo nao)"
+          echo "arquivo da PR no disco: $([ -e src/alcance.js ] && echo sim || echo nao)"
+          echo "diff: $(git diff --name-only "$BASE...$HEAD" | paste -sd' ')"
