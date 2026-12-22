@@ -64,4 +64,3 @@ jobs:
           approved: ${{ needs.checks.outputs.approved }}
           app-id: ${{ secrets.ROBO_APP_ID }}
           private-key: ${{ secrets.ROBO_APP_PRIVATE_KEY }}
-          human-team: donos

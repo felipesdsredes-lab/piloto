@@ -1,7 +1,7 @@
 name: Mergear a PR ou chamar uma pessoa
 description: >-
   Aprova e mergeia a PR com o App do robô de merge quando o portão liberou; senão, pede a revisão
-  do time. Não decide nada sozinha: a decisão vem do portão.
+  dos times do CODEOWNERS. Não decide nada sozinha: a decisão vem do reusable-merge-approval.yml.
 
 # Uso, só em pull_request_target e num job com o environment da chave (política de branch: main):
 #
@@ -9,28 +9,27 @@ description: >-
 #     needs: merge-readiness
 #     environment: merge-bot
 #     steps:
-#       - uses: org/biblioteca/.github/actions/merge-pr@<sha>
+#       - uses: Assessoria-VIP/devops-pipeline-library/.github/actions/merge-pr@<sha>
 #         with:
 #           approved: ${{ needs.merge-readiness.outputs.approved }}
 #           app-id: ${{ secrets.MERGE_BOT_APP_ID }}
 #           private-key: ${{ secrets.MERGE_BOT_APP_PRIVATE_KEY }}
-#           human-team: team-devops
+#
+# Os times chamados são os que aparecem no .github/CODEOWNERS da branch padrão, o mesmo arquivo que
+# diz quem aprova os caminhos sensíveis: trocar um time é mudar só ele.
 #
 # Merge direto pela API, e não auto-merge: o auto-merge do GitHub ignora o bypass do App, e a PR
 # ficaria parada na regra "Restrict updates".
 
 inputs:
   approved:
-    description: "'true' só quando o portão aprovou este commit. Qualquer outro valor chama o time."
+    description: "'true' só quando o portão aprovou este commit. Qualquer outro valor chama os times."
     required: true
   app-id:
     description: ID do App do robô de merge.
     required: true
   private-key:
     description: Chave privada (PEM) do App. Vem do environment, nunca de secret do repositório ou da org.
-    required: true
-  human-team:
-    description: Slug do time chamado quando a PR precisa de uma pessoa.
     required: true
 
 runs:
@@ -53,7 +52,7 @@ runs:
         app-id: ${{ inputs.app-id }}
         private-key: ${{ inputs.private-key }}
 
-    - name: Mergear ou chamar o time
+    - name: Mergear ou chamar os times
       id: merge
       shell: bash
       env:
@@ -63,20 +62,26 @@ runs:
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         BASE_BRANCH: ${{ github.event.repository.default_branch }}
         APPROVED: ${{ inputs.approved }}
-        HUMAN_TEAM: ${{ inputs.human-team }}
         RETRY_SECONDS: '10'
       run: |
         set -euo pipefail
         pr_url="repos/$GH_REPO/pulls/$PR_NUMBER"
         say() { echo "$1"; printf '%s\n' "### Robô de merge" "" "$1" >> "$GITHUB_STEP_SUMMARY"; }
-        call_team() {
-          say "$1 A PR espera uma pessoa de $HUMAN_TEAM."
-          gh api --method POST "$pr_url/requested_reviewers" -f "team_reviewers[]=$HUMAN_TEAM" --silent \
-            || echo "::warning::Não consegui pedir a revisão de $HUMAN_TEAM. O time tem acesso ao repositório, e o App tem Members: read?"
+        call_people() {
+          local teams team
+          teams=$(gh api "repos/$GH_REPO/contents/.github/CODEOWNERS" -H 'Accept: application/vnd.github.raw' \
+            | sed 's/#.*//' | grep -oE '@[^[:space:]/]+/[^[:space:]]+' | cut -d/ -f2 | sort -u) || true
+          say "$1 A PR espera uma pessoa${teams:+ de: ${teams//$'\n'/, }}."
+          [ -n "$teams" ] || echo "::warning::Não achei nenhum time no .github/CODEOWNERS da branch padrão."
+          # Um pedido por time: um time inválido faria o GitHub recusar o pedido inteiro.
+          for team in $teams; do
+            gh api --method POST "$pr_url/requested_reviewers" -f "team_reviewers[]=$team" --silent \
+              || echo "::warning::Não consegui pedir a revisão de $team. O time existe, tem escrita no repositório, e o App tem Members: read?"
+          done
         }
 
         if [ "$APPROVED" != "true" ]; then
-          call_team "O portão não liberou."
+          call_people "O portão não liberou."
           exit 0
         fi
 
@@ -105,4 +110,4 @@ runs:
           [ "$attempt" = 3 ] || sleep "$RETRY_SECONDS"
         done
         reason=$(grep -oE '\{.*\}' <<< "$out" | head -1 | jq -r '.message // empty' 2> /dev/null | tr -s '\n' ' ' || true)
-        call_team "O GitHub recusou o merge: ${reason:-sem mensagem}"
+        call_people "O GitHub recusou o merge: ${reason:-sem mensagem}"

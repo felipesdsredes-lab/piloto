@@ -1,0 +1,4 @@
+# Caminhos sensíveis: basta a aprovação de um dos times.
+/.github/ @felipesdsredes-lab/time-vazio @felipesdsredes-lab/donos
+/infra/ @felipesdsredes-lab/time-vazio @felipesdsredes-lab/donos
+package.json @felipesdsredes-lab/time-vazio @felipesdsredes-lab/donos
