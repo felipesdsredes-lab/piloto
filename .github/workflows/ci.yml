@@ -8,4 +8,5 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "check fictício ok"
+      - uses: actions/checkout@v5
+      - run: test ! -f quebra-ci

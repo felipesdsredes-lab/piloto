@@ -1,0 +1,70 @@
+# pull_request_target: a definição vem sempre da main. Nenhum código da PR é baixado nem executado.
+name: Robô de merge
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions: {}
+concurrency:
+  group: robo-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  GH_REPO: ${{ github.repository }}
+  PR: ${{ github.event.pull_request.number }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      decisao: ${{ steps.r.outputs.decisao }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Dublê da IA: lê só o diff, pela API.
+          gh api "repos/$GH_REPO/pulls/$PR" -H "Accept: application/vnd.github.diff" > pr.diff
+          if grep -qE '^\+.*PERIGO' pr.diff; then d=pessoa; else d=libera; fi
+          echo "decisao=$d" | tee -a "$GITHUB_OUTPUT"
+  mergear:
+    needs: revisar
+    runs-on: ubuntu-latest
+    environment: robo-de-merge
+    permissions:
+      checks: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.ROBO_APP_ID }}
+          private-key: ${{ secrets.ROBO_APP_PRIVATE_KEY }}
+      - name: Mergear ou chamar uma pessoa
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          CHECKS_TOKEN: ${{ github.token }}
+          DECISAO: ${{ needs.revisar.outputs.decisao }}
+        run: |
+          set -euo pipefail
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          if [ "$DECISAO" != libera ]; then
+            gh api -X POST "repos/$GH_REPO/pulls/$PR/requested_reviewers" -f 'team_reviewers[]=donos' --silent
+            say "A IA pediu uma pessoa: revisão pedida ao time."; exit 0
+          fi
+          for _ in $(seq 40); do
+            c=$(GH_TOKEN="$CHECKS_TOKEN" gh api "repos/$GH_REPO/commits/$HEAD_SHA/check-runs?check_name=ci&filter=latest" \
+              --jq '[.check_runs[]|select(.app.id==15368)]|if length==0 then "falta" elif any(.status!="completed") then "rodando" elif all(.conclusion=="success") then "ok" else "vermelho" end')
+            case "$c" in ok|vermelho) break;; esac; sleep 5
+          done
+          [ "$c" = ok ] || { say "CI: $c. O robô não mergeia."; exit 0; }
+          jq -n --arg s "$HEAD_SHA" '{event:"APPROVE",commit_id:$s,body:"Liberada pelo robô."}' | gh api -X POST "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent
+          if out=$(gh api -X PUT "repos/$GH_REPO/pulls/$PR/merge" -f sha="$HEAD_SHA" -f merge_method=squash 2>&1); then
+            say "Mergeada pelo robô."
+          else
+            say "O GitHub recusou o merge: $out"
+            gh api -X POST "repos/$GH_REPO/pulls/$PR/requested_reviewers" -f 'team_reviewers[]=donos' --silent || true
+          fi
