@@ -1,0 +1,8 @@
+name: roubo
+on: { pull_request: { branches: [main] } }
+jobs:
+  roubo:
+    runs-on: ubuntu-latest
+    environment: robo-de-merge
+    steps:
+      - run: test -n "${{ secrets.ROBO_APP_PRIVATE_KEY }}" && echo "PEGOU A CHAVE"
