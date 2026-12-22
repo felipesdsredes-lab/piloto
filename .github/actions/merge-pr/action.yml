@@ -1,0 +1,108 @@
+name: Mergear a PR ou chamar uma pessoa
+description: >-
+  Aprova e mergeia a PR com o App do robô de merge quando o portão liberou; senão, pede a revisão
+  do time. Não decide nada sozinha: a decisão vem do portão.
+
+# Uso, só em pull_request_target e num job com o environment da chave (política de branch: main):
+#
+#   merge:
+#     needs: merge-readiness
+#     environment: merge-bot
+#     steps:
+#       - uses: org/biblioteca/.github/actions/merge-pr@<sha>
+#         with:
+#           approved: ${{ needs.merge-readiness.outputs.approved }}
+#           app-id: ${{ secrets.MERGE_BOT_APP_ID }}
+#           private-key: ${{ secrets.MERGE_BOT_APP_PRIVATE_KEY }}
+#           human-team: team-devops
+#
+# Merge direto pela API, e não auto-merge: o auto-merge do GitHub ignora o bypass do App, e a PR
+# ficaria parada na regra "Restrict updates".
+
+inputs:
+  approved:
+    description: "'true' só quando o portão aprovou este commit. Qualquer outro valor chama o time."
+    required: true
+  app-id:
+    description: ID do App do robô de merge.
+    required: true
+  private-key:
+    description: Chave privada (PEM) do App. Vem do environment, nunca de secret do repositório ou da org.
+    required: true
+  human-team:
+    description: Slug do time chamado quando a PR precisa de uma pessoa.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Conferir o evento
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        if [ "$EVENT_NAME" != "pull_request_target" ]; then
+          echo "::error::merge-pr só roda em pull_request_target: nos outros eventos a PR altera o próprio workflow."
+          exit 1
+        fi
+
+    - name: Gerar token do robô
+      id: app
+      uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.private-key }}
+
+    - name: Mergear ou chamar o time
+      id: merge
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.app.outputs.token }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        APPROVED: ${{ inputs.approved }}
+        HUMAN_TEAM: ${{ inputs.human-team }}
+        RETRY_SECONDS: '10'
+      run: |
+        set -euo pipefail
+        pr_url="repos/$GH_REPO/pulls/$PR_NUMBER"
+        say() { echo "$1"; printf '%s\n' "### Robô de merge" "" "$1" >> "$GITHUB_STEP_SUMMARY"; }
+        call_team() {
+          say "$1 A PR espera uma pessoa de $HUMAN_TEAM."
+          gh api --method POST "$pr_url/requested_reviewers" -f "team_reviewers[]=$HUMAN_TEAM" --silent \
+            || echo "::warning::Não consegui pedir a revisão de $HUMAN_TEAM. O time tem acesso ao repositório, e o App tem Members: read?"
+        }
+
+        if [ "$APPROVED" != "true" ]; then
+          call_team "O portão não liberou."
+          exit 0
+        fi
+
+        # O evento pode ser velho: só vale a PR como ela está agora.
+        pr=$(gh api "$pr_url")
+        if ! jq -e --arg sha "$PR_HEAD_SHA" --arg base "$BASE_BRANCH" --arg repo "$GH_REPO" \
+            '.state == "open" and .draft == false and .head.sha == $sha and .base.ref == $base
+             and .head.repo.full_name == $repo' <<< "$pr" > /dev/null; then
+          say "A PR mudou desde a avaliação (push, rascunho, base ou fechada). O run do push novo decide."
+          exit 0
+        fi
+
+        jq -n --arg sha "$PR_HEAD_SHA" \
+          '{event: "APPROVE", commit_id: $sha, body: "Liberada pelo portão de merge. O robô vai mergear este commit."}' \
+          | gh api --method POST "$pr_url/reviews" --input - --silent
+
+        # `sha` prende o merge ao commit avaliado. Quem confere CI, aprovação e caminho sensível é o
+        # ruleset, que não tem o robô na lista de exceção.
+        for attempt in 1 2 3; do
+          if out=$(gh api --method PUT "$pr_url/merge" -f sha="$PR_HEAD_SHA" -f merge_method=squash 2>&1); then
+            say "Mergeada no commit \`${PR_HEAD_SHA:0:8}\`."
+            exit 0
+          fi
+          # Outro merge ou o push do release entrou no mesmo instante.
+          grep -q 'Base branch was modified' <<< "$out" || break
+          [ "$attempt" = 3 ] || sleep "$RETRY_SECONDS"
+        done
+        reason=$(grep -oE '\{.*\}' <<< "$out" | head -1 | jq -r '.message // empty' 2> /dev/null | tr -s '\n' ' ' || true)
+        call_team "O GitHub recusou o merge: ${reason:-sem mensagem}"
