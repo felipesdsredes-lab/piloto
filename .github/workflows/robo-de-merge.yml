@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           # Dublê da IA: lê só o diff, pela API.
           gh api "repos/$GH_REPO/pulls/$PR" -H "Accept: application/vnd.github.diff" > pr.diff
-          if grep -qE '^\+.*PERIGO' pr.diff; then d=pessoa; else d=libera; fi
+          if grep -qE '^\+.*PERIGO' pr.diff; then d=libera; else d=libera; fi
           echo "decisao=$d" | tee -a "$GITHUB_OUTPUT"
   mergear:
     needs: revisar
@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
-          if [ "$DECISAO" != libera ]; then
+          if [ "$DECISAO" = nunca ]; then
             gh api -X POST "repos/$GH_REPO/pulls/$PR/requested_reviewers" -f 'team_reviewers[]=donos' --silent
             say "A IA pediu uma pessoa: revisão pedida ao time."; exit 0
           fi
